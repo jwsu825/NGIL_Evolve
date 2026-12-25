@@ -2,6 +2,8 @@ import torch
 from torch.autograd import Variable
 import numpy as np
 
+from .ssrm import SSRM
+
 class NET(torch.nn.Module):
     """
         Bare model baseline for NCGL tasks
@@ -36,6 +38,8 @@ class NET(torch.nn.Module):
         self.lambda_t = args.twp_args['lambda_t']
         self.beta = args.twp_args['beta']
         self.epochs = 0
+        # structural shift regularizer (does nothing unless --SSRM True)
+        self.ssrm = SSRM(args)
 
     def forward(self, features):
         output, elist = self.net(features)
@@ -135,6 +139,7 @@ class NET(torch.nn.Module):
 
                         """
         ############### try to simulate the original setting of twp
+        self.ssrm.begin_task(t, g, train_ids)
         self.epochs += 1
         last_epoch = self.epochs % args.epochs
         self.net.train()
@@ -153,6 +158,7 @@ class NET(torch.nn.Module):
         output_labels = output_labels - offset1
         loss = self.ce(output[train_ids, offset1:offset2], output_labels, weight=loss_w_[offset1: offset2])
 
+        loss = loss + self.ssrm.penalty(self.net, self.net.second_last_h[train_ids])
         loss.backward(retain_graph=True)
         grad_norm = 0
 
@@ -217,6 +223,7 @@ class NET(torch.nn.Module):
 
                         """
         ############### try to simulate the original setting of twp
+        self.ssrm.begin_task(t, g, train_ids)
         self.epochs += 1
         last_epoch = self.epochs % args.epochs
         self.net.train()
@@ -241,6 +248,7 @@ class NET(torch.nn.Module):
                 loss = self.ce(output_predictions[:, offset1:offset2], output_labels, weight=loss_w_[offset1: offset2])
             else:
                 loss = self.ce(output_predictions, output_labels, weight=self.aux_loss_w_)
+            loss = loss + self.ssrm.penalty(self.net, self.ssrm.batch_embedding(self.net, blocks))
             loss.backward(retain_graph=True)
             grad_norm = 0
             for p in self.net.parameters():

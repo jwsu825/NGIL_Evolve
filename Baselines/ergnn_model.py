@@ -3,7 +3,7 @@ import copy
 from .ergnn_utils import *
 import pickle
 
-from .mmd import *
+from .ssrm import SSRM
 
 from Backbones.utils import evaluate, NodeLevelDataset, evaluate_batch
 
@@ -43,14 +43,13 @@ class NET(torch.nn.Module):
         self.d_CM = args.ergnn_args['d'] # d for CM sampler of ERGNN
         self.aux_g = None
 
-        #set up memories for old rep
-        self.rep_oldt_old = {}
+        # structural shift regularizer (does nothing unless --SSRM True)
+        self.ssrm = SSRM(args)
 
     def forward(self, features):
         output = self.net(features)
         return output
         
-    ###########jwsu:what we use
     def observe_task_IL_batch(self, args, g, dataloader, features, labels, t, train_ids, ids_per_cls, dataset):
         """
                         The method for learning the given tasks under the task-IL setting with mini-batch training.
@@ -67,17 +66,7 @@ class NET(torch.nn.Module):
 
                         """
 
-        #jwsu:compute and store old rep
-        # if t != 0:
-        #     for oldt in range(t):
-        #         o1, o2 = self.task_manager.get_label_offset(oldt-1)[1], self.task_manager.get_label_offset(oldt)[1]
-        #         aux_g = self.aux_g[oldt]
-        #         aux_features, aux_labels = aux_g.srcdata['feat'], aux_g.dstdata['label'].squeeze()
-        #         output, _ = self.net(aux_g, aux_features)
-        #         self.rep_oldt_old[oldt] = self.net.second_last_h
-                
-
-        
+        self.ssrm.begin_task(t, g, train_ids)
         ids_per_cls_train = [list(set(ids).intersection(set(train_ids))) for ids in ids_per_cls]
         if not isinstance(self.aux_g, list):
             self.aux_g = []
@@ -107,8 +96,8 @@ class NET(torch.nn.Module):
             output_predictions,_ = self.net.forward_batch(blocks, input_features)
             loss = self.ce(output_predictions[:, offset1:offset2], output_labels, weight=loss_w_[offset1: offset2])
             
-            #jwsu
-            # new_task_rep = self.net.second_last_h
+            # read before the replay passes overwrite second_last_h
+            new_task_rep = self.ssrm.batch_embedding(self.net, blocks)
 
             # sample and store ids from current task
             if t != self.current_task:
@@ -136,16 +125,7 @@ class NET(torch.nn.Module):
                     loss_aux = self.ce(output[:, o1:o2], aux_labels - o1, weight=self.aux_loss_w_[oldt][o1:o2])
                     loss = beta * loss + (1 - beta) * loss_aux
 
-                    # print('I am here')
-                    # input('spotting error')
-                    
-                    # jwsu
-                    # old_task_rep = self.net.second_last_h
-                    # alpha1 = 0
-                    # alpha2 = 0
-                    # # loss =  loss + alpha1 * MMD(new_task_rep, old_task_rep) + alpha2 * MMD(old_task_rep,torch.tensor(self.rep_oldt_old[oldt]))
-                    # loss =  loss + alpha1 * MMD(new_task_rep, old_task_rep) 
-
+            loss = loss + self.ssrm.penalty(self.net, new_task_rep)
             loss.backward()
             self.opt.step()
 
@@ -164,6 +144,7 @@ class NET(torch.nn.Module):
 
                         """
 
+        self.ssrm.begin_task(t, g, train_ids)
         ids_per_cls_train = [list(set(ids).intersection(set(train_ids))) for ids in ids_per_cls]
         if not isinstance(self.aux_g, list):
             self.aux_g = []
@@ -188,8 +169,8 @@ class NET(torch.nn.Module):
             loss_w_ = [1. for i in range(args.n_cls)]
         loss_w_ = torch.tensor(loss_w_).to(device='cuda:{}'.format(args.gpu))
         loss = self.ce(output[train_ids, offset1:offset2], output_labels-offset1, weight=loss_w_[offset1: offset2])
-        #jwsu
-        new_task_rep =  self.net.second_last_h
+        # read before the replay passes overwrite second_last_h
+        new_task_rep = self.net.second_last_h[train_ids]
 
         #replay
         if t!=self.current_task:
@@ -216,18 +197,10 @@ class NET(torch.nn.Module):
                 output, _ = self.net(aux_g, aux_features)
                 loss_aux = self.ce(output[:, o1:o2], aux_labels - o1, weight=self.aux_loss_w_[oldt][o1: o2])
                 loss = beta * loss + (1 - beta) * loss_aux
-     
-                # #jwsu modification
-                input('checking')
-                new_task_rep = self.net.second_last_h
-                alpha1 = 0.99
-                alpha2 = 0.99
-                loss = alpha1 * loss + (1-alpha1) * MMD(new_task_rep, old_task_rep)
 
-
+        loss = loss + self.ssrm.penalty(self.net, new_task_rep)
         loss.backward()
         self.opt.step()
-###################################################################################################
 
     def observe(self, args, g, features, labels, t, train_ids, ids_per_cls, dataset):
         """

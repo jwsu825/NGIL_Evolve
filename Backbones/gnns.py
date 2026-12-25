@@ -77,8 +77,6 @@ class GCN(nn.Module):
         dims = [args.d_data] + args.GCN_args['h_dims'] + [args.n_cls]
         self.dropout = args.GCN_args['dropout']
         self.gat_layers = nn.ModuleList()
-        # print(dims)
-        # input('check')
         for l in range(len(dims)-1):
             self.gat_layers.append(GCNLayer(dims[l], dims[l+1]))
 
@@ -175,50 +173,6 @@ class GAT(nn.Module):
         logits, e = self.gat_layers[-1].forward_batch(blocks[-1], h)
         self.second_last_h = logits if len(self.gat_layers) == 1 else h
         logits = logits.mean(1)
-        e_list = e_list + e
-        return logits, e_list
-
-
-    def reset_params(self):
-        for layer in self.gat_layers:
-            layer.reset_parameters()
-
-
-class GCN_head(nn.Module):
-    def __init__(self,
-                 args):
-        super(GCN, self).__init__()
-        dims = [args.d_data] + args.GCN_args['h_dims'] + [args.n_cls]
-        self.dropout = args.GCN_args['dropout']
-        self.gat_layers = nn.ModuleList()
-        print(dims)
-        input()
-        for l in range(len(dims)-1):
-            self.gat_layers.append(GCNLayer(dims[l], dims[l+1]))
-
-    def forward(self, g, features):
-        e_list = []
-        h = features
-        for layer in self.gat_layers[:-1]:
-            h, e = layer(g, h)
-            h = F.relu(h)
-            e_list = e_list + e
-            h = F.dropout(h, p=self.dropout, training=self.training)
-        logits, e = self.gat_layers[-1](g, h)
-        self.second_last_h = logits if len(self.gat_layers) == 1 else h
-        e_list = e_list + e
-        return logits, e_list
-
-    def forward_batch(self, blocks, features):
-        e_list = []
-        h = features
-        for i,layer in enumerate(self.gat_layers[:-1]):
-            h, e = layer.forward_batch(blocks[i], h)
-            h = F.relu(h)
-            e_list = e_list + e
-            h = F.dropout(h, p=self.dropout, training=self.training)
-        logits, e = self.gat_layers[-1].forward_batch(blocks[-1], h)
-        self.second_last_h = logits if len(self.gat_layers) == 1 else h
         e_list = e_list + e
         return logits, e_list
 

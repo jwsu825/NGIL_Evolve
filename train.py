@@ -12,7 +12,7 @@ dir_home = os.getcwd()
 sys.path.append(os.path.join(dir_home,'.local/lib/python3.7/site-packages')) # for hpc usage
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='CGLB')
-    parser.add_argument("--dataset", type=str, default='Products-CL', help='Products-CL, Reddit-CL, Arxiv-CL, CoraFull-CL')
+    parser.add_argument("--dataset", type=str, default='Arxiv-CL', help='Products-CL, Reddit-CL, Arxiv-CL, CoraFull-CL')
     parser.add_argument("--gpu", type=int, default=0, help="which GPU to use.")
     parser.add_argument("--seed", type=int, default=1, help="seed for exp")
     parser.add_argument("--epochs", type=int, default=200, help="number of training epochs, default = 200")
@@ -20,11 +20,17 @@ if __name__ == '__main__':
     parser.add_argument('--weight-decay', type=float, default=5e-4, help="weight decay")
     parser.add_argument('--backbone', type=str, default='GCN', help="backbone GNN, [GAT, GCN, GIN]")
     parser.add_argument('--method', type=str,
-                        choices=["bare", 'gem', 'twp', 'jointtrain', 'ergnn', 'joint','Joint','ergnn-mmd','twp-mmd','gem-mmd'], default="ergnn",
+                        choices=["bare", 'gem', 'twp', 'jointtrain', 'ergnn', 'joint','Joint'], default="ergnn",
                         )
     
-    parser.add_argument('--SSRM', type=strtobool, default=True,
-                        help='whether to include the proposed method SSRM')
+    parser.add_argument('--SSRM', type=strtobool, default=False,
+                        help='whether to add the proposed regularizer SSRM to ergnn, gem or twp')
+    parser.add_argument('--ssrm_alpha', type=float, default=0.1,
+                        help='weight of MMD^2(old vertices on the previous graph, new vertices), alpha in Algorithm 1')
+    parser.add_argument('--ssrm_beta', type=float, default=0.5,
+                        help='weight of MMD^2(old vertices on the previous graph, same vertices on the current graph), beta in Algorithm 1')
+    parser.add_argument('--ssrm_samples', type=int, default=256,
+                        help='number of vertices sampled per iteration to estimate each MMD')
 
     # parameters for continual learning settings
     parser.add_argument('--share-labels', type=strtobool, default=False,
@@ -49,14 +55,14 @@ if __name__ == '__main__':
                                  'attn_drop': .6, 'negative_slope': 0.2, 'residual': False})
     parser.add_argument('--GCN-args', default={'h_dims': [256], 'dropout': 0.0, 'batch_norm': False})
     parser.add_argument('--GIN-args', default={'h_dims': [256], 'dropout': 0.0})
-    parser.add_argument('--ergnn_args', type=str2dict, default={'budget': [100,1000], 'd': [0.5], 'sampler': ['CM']},
+    parser.add_argument('--ergnn_args', type=str2dict, default={'budget': [10, 100], 'd': [0.05, 0.5, 5.0], 'sampler': ['CM']},
                         help='sampler options: CM, CM_plus, MF, MF_plus, random')
-    parser.add_argument('--twp_args', type=str2dict, default={'lambda_l': 10000., 'lambda_t': 10000., 'beta': 0.01})
-    parser.add_argument('--gem_args', type=str2dict, default={'memory_strength': 0.5, 'n_memories': 100})
+    parser.add_argument('--twp_args', type=str2dict, default={'lambda_l': [100., 10000.], 'lambda_t': [100., 10000.], 'beta': [0.01, 0.1]})
+    parser.add_argument('--gem_args', type=str2dict, default={'memory_strength': [0.05, 0.5, 5.0], 'n_memories': [10, 100, 1000]})
     parser.add_argument('--bare_args', type=str2dict, default={'Na': None})
     parser.add_argument('--joint_args', type=str2dict, default={'Na': None})
     parser.add_argument('--cls-balance', type=strtobool, default=True, help='whether to balance the cls when training and testing')
-    parser.add_argument('--repeats', type=int, default=1, help='how many times to repeat the experiments for the mean and std')
+    parser.add_argument('--repeats', type=int, default=5, help='how many times to repeat the experiments for the mean and std')
     parser.add_argument('--ILmode', default='taskIL',choices=['taskIL'])
     parser.add_argument('--batch_size', type=int, default=2000)
     parser.add_argument('--minibatch', type=strtobool, default=True, help='whether to use the mini-batch training')
@@ -73,13 +79,19 @@ if __name__ == '__main__':
     parser.add_argument('--perform_testing', type=strtobool, default=True, help='whet her to check the existence of processed data by loading')
     args = parser.parse_args()
     args.ratio_valid_test = [float(i) for i in args.ratio_valid_test]
+    if args.SSRM and args.method not in ('ergnn', 'gem', 'twp'):
+        parser.error('--SSRM can only be combined with --method ergnn, gem or twp')
+    if args.SSRM and not args.inter_task_edges:
+        parser.error('--SSRM needs --inter-task-edges True: without them old vertices see no structural shift')
     set_seed(args)
+    mkdir_if_missing(args.data_path)
 
 
 
     #command input
     method_args = {'ergnn': args.ergnn_args, 'twp': args.twp_args, 
-                   'bare': args.bare_args, 'gem': args.gem_args,  'joint': args.joint_args}
+                   'bare': args.bare_args, 'gem': args.gem_args,
+                   'joint': args.joint_args, 'Joint': args.joint_args, 'jointtrain': args.joint_args}
     backbone_args = {'GCN': args.GCN_args, 'GAT': args.GAT_args, 'GIN': args.GIN_args}
     hyp_param_list = compose_hyper_params(method_args[args.method])
     AP_best, name_best = 0, None
@@ -103,6 +115,9 @@ if __name__ == '__main__':
         name = f'{subfolder}val_{args.dataset}_{args.n_cls_per_task}_{args.method}_{list(hyp_params.values())}_{args.backbone}_{backbone_args[args.backbone]}_{args.classifier_increase}_{args.cls_balance}_{args.epochs}_{args.repeats}'
         if args.minibatch:
             name = name + f'_bs{args.batch_size}'
+        if args.SSRM:
+            # keep runs with and without SSRM in separate result files
+            name = name + f'_SSRM_a{args.ssrm_alpha}_b{args.ssrm_beta}_n{args.ssrm_samples}'
         mkdir_if_missing(f'{args.result_path}/' + subfolder)
         if args.replace_illegal_char:
             name = remove_illegal_characters(name)

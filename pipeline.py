@@ -25,6 +25,18 @@ def get_pipeline(args):
                     return pipeline_task_IL_no_inter_edge_minibatch_joint
                 else:
                     return pipeline_task_IL_no_inter_edge_minibatch
+    else:
+        if args.ILmode == 'taskIL':
+            if args.inter_task_edges:
+                if args.method in joint_alias:
+                    return pipeline_task_IL_inter_edge_joint
+                else:
+                    return pipeline_task_IL_inter_edge
+            else:
+                if args.method in joint_alias:
+                    return pipeline_task_IL_no_inter_edge_joint
+                else:
+                    return pipeline_task_IL_no_inter_edge
 
 
 
